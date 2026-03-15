@@ -12,7 +12,8 @@
       "supportsTablet": true,
       "infoPlist": {
         "NSCameraUsageDescription": "Capture live video for streaming",
-        "NSMicrophoneUsageDescription": "Record audio during live stream"
+        "NSMicrophoneUsageDescription": "Record audio during live stream",
+        "NSPhotoLibraryUsageDescription": "Select profile pictures"
       }
     },
     "android": {
@@ -23,7 +24,9 @@
       "edgeToEdgeEnabled": true,
       "permissions": [
         "CAMERA",
-        "RECORD_AUDIO"
+        "RECORD_AUDIO",
+        "READ_EXTERNAL_STORAGE",
+        "WRITE_EXTERNAL_STORAGE"
       ]
     },
     "web": {

@@ -39,6 +39,7 @@ class ChatMessage(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     username: str
     text: str
+    profile_pic: Optional[str] = None  # base64 image
     location: Optional[str] = None
     order: int = 0
     timestamp: datetime = Field(default_factory=datetime.utcnow)
@@ -46,12 +47,14 @@ class ChatMessage(BaseModel):
 class ChatMessageCreate(BaseModel):
     username: str
     text: str
+    profile_pic: Optional[str] = None
     location: Optional[str] = None
     order: Optional[int] = 0
 
 class ChatMessageUpdate(BaseModel):
     username: Optional[str] = None
     text: Optional[str] = None
+    profile_pic: Optional[str] = None
     location: Optional[str] = None
     order: Optional[int] = None
 
@@ -71,14 +74,27 @@ class AppSettingsUpdate(BaseModel):
 class JoinRequest(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     username: str
+    profile_pic: Optional[str] = None  # base64 image
     status: str = "pending"  # pending, approved, denied
     timestamp: datetime = Field(default_factory=datetime.utcnow)
 
 class JoinRequestCreate(BaseModel):
     username: str
+    profile_pic: Optional[str] = None
 
 class JoinRequestUpdate(BaseModel):
     status: str  # approved or denied
+
+class StreamerInfo(BaseModel):
+    id: str = "streamer_info"
+    name: str = "Live Stream"
+    profile_pic: Optional[str] = None  # base64 image
+    timestamp: datetime = Field(default_factory=datetime.utcnow)
+
+class StreamerInfoUpdate(BaseModel):
+    name: Optional[str] = None
+    profile_pic: Optional[str] = None
+
 
 # Socket.IO Events
 @sio.event
@@ -214,6 +230,41 @@ async def delete_join_request(request_id: str):
         raise HTTPException(status_code=404, detail="Join request not found")
     
     return {"status": "deleted", "id": request_id}
+
+
+# Streamer Info Endpoints
+@api_router.get("/streamer", response_model=StreamerInfo)
+async def get_streamer_info():
+    streamer = await db.streamer_info.find_one({"id": "streamer_info"})
+    if not streamer:
+        # Create default streamer info
+        default_streamer = StreamerInfo()
+        await db.streamer_info.insert_one(default_streamer.dict())
+        return default_streamer
+    return StreamerInfo(**streamer)
+
+@api_router.put("/streamer", response_model=StreamerInfo)
+async def update_streamer_info(update: StreamerInfoUpdate):
+    existing = await db.streamer_info.find_one({"id": "streamer_info"})
+    if not existing:
+        # Create if doesn't exist
+        new_streamer = StreamerInfo(**update.dict(exclude_none=True))
+        await db.streamer_info.insert_one(new_streamer.dict())
+        await sio.emit('streamer_updated', new_streamer.dict())
+        return new_streamer
+    
+    update_data = {k: v for k, v in update.dict().items() if v is not None}
+    update_data["timestamp"] = datetime.utcnow()
+    
+    await db.streamer_info.update_one({"id": "streamer_info"}, {"$set": update_data})
+    
+    updated = await db.streamer_info.find_one({"id": "streamer_info"})
+    updated_obj = StreamerInfo(**updated)
+    
+    # Broadcast streamer update via WebSocket
+    await sio.emit('streamer_updated', updated_obj.dict())
+    
+    return updated_obj
 
 # Initialize with sample data
 @api_router.post("/initialize")
