@@ -1,0 +1,225 @@
+from fastapi import FastAPI, APIRouter, HTTPException
+from fastapi.responses import JSONResponse
+from dotenv import load_dotenv
+from starlette.middleware.cors import CORSMiddleware
+from motor.motor_asyncio import AsyncIOMotorClient
+import os
+import logging
+from pathlib import Path
+from pydantic import BaseModel, Field
+from typing import List, Optional
+import uuid
+from datetime import datetime
+import socketio
+
+ROOT_DIR = Path(__file__).parent
+load_dotenv(ROOT_DIR / '.env')
+
+# MongoDB connection
+mongo_url = os.environ['MONGO_URL']
+client = AsyncIOMotorClient(mongo_url)
+db = client[os.environ['DB_NAME']]
+
+# Socket.IO setup
+sio = socketio.AsyncServer(
+    async_mode='asgi',
+    cors_allowed_origins='*',
+    logger=True,
+    engineio_logger=True
+)
+
+# Create the main app
+app = FastAPI()
+
+# Create a router with the /api prefix
+api_router = APIRouter(prefix="/api")
+
+# Models
+class ChatMessage(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    username: str
+    text: str
+    location: Optional[str] = None
+    order: int = 0
+    timestamp: datetime = Field(default_factory=datetime.utcnow)
+
+class ChatMessageCreate(BaseModel):
+    username: str
+    text: str
+    location: Optional[str] = None
+    order: Optional[int] = 0
+
+class ChatMessageUpdate(BaseModel):
+    username: Optional[str] = None
+    text: Optional[str] = None
+    location: Optional[str] = None
+    order: Optional[int] = None
+
+class AppSettings(BaseModel):
+    id: str = "app_settings"
+    viewer_count: int = 0
+    message_speed: float = 3.0  # seconds between messages
+    loop_enabled: bool = True
+    timestamp: datetime = Field(default_factory=datetime.utcnow)
+
+class AppSettingsUpdate(BaseModel):
+    viewer_count: Optional[int] = None
+    message_speed: Optional[float] = None
+    loop_enabled: Optional[bool] = None
+
+# Socket.IO Events
+@sio.event
+async def connect(sid, environ):
+    logger.info(f"Client connected: {sid}")
+    await sio.emit('connection_status', {'status': 'connected', 'sid': sid}, room=sid)
+
+@sio.event
+async def disconnect(sid):
+    logger.info(f"Client disconnected: {sid}")
+
+# Chat Messages Endpoints
+@api_router.get("/messages", response_model=List[ChatMessage])
+async def get_messages():
+    messages = await db.chat_messages.find().sort("order", 1).to_list(1000)
+    return [ChatMessage(**msg) for msg in messages]
+
+@api_router.post("/messages", response_model=ChatMessage)
+async def create_message(message: ChatMessageCreate):
+    msg_dict = message.dict()
+    msg_obj = ChatMessage(**msg_dict)
+    await db.chat_messages.insert_one(msg_obj.dict())
+    
+    # Broadcast new message via WebSocket
+    await sio.emit('new_message', msg_obj.dict())
+    
+    return msg_obj
+
+@api_router.put("/messages/{message_id}", response_model=ChatMessage)
+async def update_message(message_id: str, update: ChatMessageUpdate):
+    existing = await db.chat_messages.find_one({"id": message_id})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Message not found")
+    
+    update_data = {k: v for k, v in update.dict().items() if v is not None}
+    update_data["timestamp"] = datetime.utcnow()
+    
+    await db.chat_messages.update_one({"id": message_id}, {"$set": update_data})
+    
+    updated = await db.chat_messages.find_one({"id": message_id})
+    updated_obj = ChatMessage(**updated)
+    
+    # Broadcast update via WebSocket
+    await sio.emit('message_updated', updated_obj.dict())
+    
+    return updated_obj
+
+@api_router.delete("/messages/{message_id}")
+async def delete_message(message_id: str):
+    result = await db.chat_messages.delete_one({"id": message_id})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Message not found")
+    
+    # Broadcast deletion via WebSocket
+    await sio.emit('message_deleted', {'id': message_id})
+    
+    return {"status": "deleted", "id": message_id}
+
+# Settings Endpoints
+@api_router.get("/settings", response_model=AppSettings)
+async def get_settings():
+    settings = await db.app_settings.find_one({"id": "app_settings"})
+    if not settings:
+        # Create default settings
+        default_settings = AppSettings()
+        await db.app_settings.insert_one(default_settings.dict())
+        return default_settings
+    return AppSettings(**settings)
+
+@api_router.put("/settings", response_model=AppSettings)
+async def update_settings(update: AppSettingsUpdate):
+    existing = await db.app_settings.find_one({"id": "app_settings"})
+    if not existing:
+        # Create if doesn't exist
+        new_settings = AppSettings(**update.dict(exclude_none=True))
+        await db.app_settings.insert_one(new_settings.dict())
+        await sio.emit('settings_updated', new_settings.dict())
+        return new_settings
+    
+    update_data = {k: v for k, v in update.dict().items() if v is not None}
+    update_data["timestamp"] = datetime.utcnow()
+    
+    await db.app_settings.update_one({"id": "app_settings"}, {"$set": update_data})
+    
+    updated = await db.app_settings.find_one({"id": "app_settings"})
+    updated_obj = AppSettings(**updated)
+    
+    # Broadcast settings update via WebSocket
+    await sio.emit('settings_updated', updated_obj.dict())
+    
+    return updated_obj
+
+# Initialize with sample data
+@api_router.post("/initialize")
+async def initialize_data():
+    # Check if data already exists
+    existing_messages = await db.chat_messages.count_documents({})
+    if existing_messages > 0:
+        return {"status": "already_initialized", "message_count": existing_messages}
+    
+    # Sample messages
+    sample_messages = [
+        {"username": "sarah_jones", "text": "This is amazing! 🔥", "location": "New York", "order": 0},
+        {"username": "mike_photography", "text": "Love the vibes!", "location": "London", "order": 1},
+        {"username": "emma_travels", "text": "Can't wait for more content!", "location": "Paris", "order": 2},
+        {"username": "alex_fitness", "text": "You're killing it! 💪", "location": "Los Angeles", "order": 3},
+        {"username": "lisa_music", "text": "Best stream ever!", "location": "Tokyo", "order": 4},
+        {"username": "david_tech", "text": "This is so cool!", "location": "San Francisco", "order": 5},
+        {"username": "rachel_art", "text": "Amazing energy! ✨", "location": "Berlin", "order": 6},
+        {"username": "tom_chef", "text": "Keep it going!", "location": "Sydney", "order": 7},
+    ]
+    
+    messages_to_insert = []
+    for msg_data in sample_messages:
+        msg = ChatMessage(**msg_data)
+        messages_to_insert.append(msg.dict())
+    
+    await db.chat_messages.insert_many(messages_to_insert)
+    
+    return {"status": "initialized", "message_count": len(messages_to_insert)}
+
+# Health check
+@api_router.get("/")
+async def root():
+    return {"message": "Instagram Live Simulator API", "status": "running"}
+
+# Include the router in the main app
+app.include_router(api_router)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_credentials=True,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Mount Socket.IO
+socket_app = socketio.ASGIApp(
+    sio,
+    other_asgi_app=app,
+    socketio_path='/socket.io'
+)
+
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
+logger = logging.getLogger(__name__)
+
+@app.on_event("shutdown")
+async def shutdown_db_client():
+    client.close()
+
+# Export the socket_app as the main app
+app = socket_app
