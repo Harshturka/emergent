@@ -10,12 +10,14 @@ import {
   Animated,
   Dimensions,
   Platform,
+  Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import BottomSheet, { BottomSheetView, BottomSheetScrollView } from '@gorhom/bottom-sheet';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { io, Socket } from 'socket.io-client';
+import { CameraView, useCameraPermissions } from 'expo-camera';
 
 const { height, width } = Dimensions.get('window');
 const EXPO_PUBLIC_BACKEND_URL = process.env.EXPO_PUBLIC_BACKEND_URL;
@@ -24,7 +26,6 @@ interface ChatMessage {
   id: string;
   username: string;
   text: string;
-  location?: string;
   order: number;
   timestamp: string;
 }
@@ -49,11 +50,12 @@ export default function InstagramLive() {
   });
   const [hearts, setHearts] = useState<{ id: string; animation: Animated.Value }[]>([]);
   const [socket, setSocket] = useState<Socket | null>(null);
+  const [permission, requestPermission] = useCameraPermissions();
+  const [facing, setFacing] = useState<'front' | 'back'>('front');
   
   // Admin panel states
   const [newUsername, setNewUsername] = useState('');
   const [newMessage, setNewMessage] = useState('');
-  const [newLocation, setNewLocation] = useState('');
   const [editingMessage, setEditingMessage] = useState<ChatMessage | null>(null);
   const [viewerCountInput, setViewerCountInput] = useState('');
   
@@ -170,7 +172,10 @@ export default function InstagramLive() {
 
   // Admin functions
   const handleAddMessage = async () => {
-    if (!newUsername || !newMessage) return;
+    if (!newUsername || !newMessage) {
+      Alert.alert('Error', 'Please fill in username and message');
+      return;
+    }
     
     try {
       const response = await fetch(`${EXPO_PUBLIC_BACKEND_URL}/api/messages`, {
@@ -179,7 +184,6 @@ export default function InstagramLive() {
         body: JSON.stringify({
           username: newUsername,
           text: newMessage,
-          location: newLocation || undefined,
           order: messages.length,
         }),
       });
@@ -187,10 +191,12 @@ export default function InstagramLive() {
       if (response.ok) {
         setNewUsername('');
         setNewMessage('');
-        setNewLocation('');
+        // Close admin panel
+        bottomSheetRef.current?.close();
       }
     } catch (error) {
       console.error('Error adding message:', error);
+      Alert.alert('Error', 'Failed to add message');
     }
   };
 
@@ -198,22 +204,25 @@ export default function InstagramLive() {
     if (!editingMessage) return;
     
     try {
-      await fetch(`${EXPO_PUBLIC_BACKEND_URL}/api/messages/${editingMessage.id}`, {
+      const response = await fetch(`${EXPO_PUBLIC_BACKEND_URL}/api/messages/${editingMessage.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           username: newUsername,
           text: newMessage,
-          location: newLocation || undefined,
         }),
       });
       
-      setEditingMessage(null);
-      setNewUsername('');
-      setNewMessage('');
-      setNewLocation('');
+      if (response.ok) {
+        setEditingMessage(null);
+        setNewUsername('');
+        setNewMessage('');
+        // Close admin panel
+        bottomSheetRef.current?.close();
+      }
     } catch (error) {
       console.error('Error updating message:', error);
+      Alert.alert('Error', 'Failed to update message');
     }
   };
 
@@ -224,12 +233,16 @@ export default function InstagramLive() {
       });
     } catch (error) {
       console.error('Error deleting message:', error);
+      Alert.alert('Error', 'Failed to delete message');
     }
   };
 
   const handleUpdateViewerCount = async () => {
     const count = parseInt(viewerCountInput);
-    if (isNaN(count)) return;
+    if (isNaN(count)) {
+      Alert.alert('Error', 'Please enter a valid number');
+      return;
+    }
     
     try {
       await fetch(`${EXPO_PUBLIC_BACKEND_URL}/api/settings`, {
@@ -237,8 +250,11 @@ export default function InstagramLive() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ viewer_count: count }),
       });
+      // Close admin panel
+      bottomSheetRef.current?.close();
     } catch (error) {
       console.error('Error updating viewer count:', error);
+      Alert.alert('Error', 'Failed to update viewer count');
     }
   };
 
@@ -270,17 +286,40 @@ export default function InstagramLive() {
     setEditingMessage(message);
     setNewUsername(message.username);
     setNewMessage(message.text);
-    setNewLocation(message.location || '');
   };
+
+  const toggleCameraFacing = () => {
+    setFacing(current => (current === 'back' ? 'front' : 'back'));
+  };
+
+  if (!permission) {
+    return <View style={styles.container} />;
+  }
+
+  if (!permission.granted) {
+    return (
+      <View style={styles.permissionContainer}>
+        <Text style={styles.permissionText}>Camera access is required for live streaming</Text>
+        <TouchableOpacity style={styles.permissionButton} onPress={requestPermission}>
+          <Text style={styles.buttonText}>Grant Permission</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
 
   return (
     <GestureHandlerRootView style={styles.container}>
       <StatusBar barStyle="light-content" />
       <SafeAreaView style={styles.safeArea} edges={['top']}>
-        {/* Video Container */}
+        {/* Video Container with Camera */}
         <View style={styles.videoContainer}>
-          {/* Gradient placeholder */}
-          <View style={styles.gradientPlaceholder} />
+          {/* Camera View */}
+          <CameraView style={styles.camera} facing={facing}>
+            {/* Camera flip button */}
+            <TouchableOpacity style={styles.flipButton} onPress={toggleCameraFacing}>
+              <Ionicons name="camera-reverse" size={28} color="#fff" />
+            </TouchableOpacity>
+          </CameraView>
           
           {/* Top Bar */}
           <View style={styles.topBar}>
@@ -311,12 +350,7 @@ export default function InstagramLive() {
                   },
                 ]}
               >
-                <Text style={styles.username}>
-                  {msg.username}
-                  {msg.location && (
-                    <Text style={styles.location}> {msg.location}</Text>
-                  )}
-                </Text>
+                <Text style={styles.username}>{msg.username}</Text>
                 <Text style={styles.messageText}>{msg.text}</Text>
               </Animated.View>
             ))}
@@ -460,13 +494,7 @@ export default function InstagramLive() {
                 onChangeText={setNewMessage}
                 placeholder="Message text"
                 placeholderTextColor="#666"
-              />
-              <TextInput
-                style={styles.input}
-                value={newLocation}
-                onChangeText={setNewLocation}
-                placeholder="Location (optional)"
-                placeholderTextColor="#666"
+                multiline
               />
               <View style={styles.buttonRow}>
                 {editingMessage ? (
@@ -483,7 +511,6 @@ export default function InstagramLive() {
                         setEditingMessage(null);
                         setNewUsername('');
                         setNewMessage('');
-                        setNewLocation('');
                       }}
                     >
                       <Text style={styles.buttonText}>Cancel</Text>
@@ -508,9 +535,6 @@ export default function InstagramLive() {
                   <View style={styles.messageItemContent}>
                     <Text style={styles.messageItemUsername}>{msg.username}</Text>
                     <Text style={styles.messageItemText}>{msg.text}</Text>
-                    {msg.location && (
-                      <Text style={styles.messageItemLocation}>{msg.location}</Text>
-                    )}
                   </View>
                   <View style={styles.messageItemActions}>
                     <TouchableOpacity
@@ -541,6 +565,25 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: '#000',
   },
+  permissionContainer: {
+    flex: 1,
+    backgroundColor: '#000',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 20,
+  },
+  permissionText: {
+    color: '#fff',
+    fontSize: 16,
+    textAlign: 'center',
+    marginBottom: 20,
+  },
+  permissionButton: {
+    backgroundColor: '#3b82f6',
+    paddingHorizontal: 30,
+    paddingVertical: 14,
+    borderRadius: 8,
+  },
   safeArea: {
     flex: 1,
   },
@@ -548,13 +591,20 @@ const styles = StyleSheet.create({
     flex: 1,
     position: 'relative',
   },
-  gradientPlaceholder: {
+  camera: {
     position: 'absolute',
     top: 0,
     left: 0,
     right: 0,
     bottom: 0,
-    backgroundColor: '#1a1a1a',
+  },
+  flipButton: {
+    position: 'absolute',
+    bottom: 20,
+    left: 20,
+    backgroundColor: 'rgba(0, 0, 0, 0.5)',
+    padding: 12,
+    borderRadius: 25,
   },
   topBar: {
     flexDirection: 'row',
@@ -622,11 +672,6 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
     marginBottom: 2,
-  },
-  location: {
-    color: '#aaa',
-    fontSize: 12,
-    fontWeight: '400',
   },
   messageText: {
     color: '#fff',
@@ -799,11 +844,6 @@ const styles = StyleSheet.create({
   messageItemText: {
     color: '#ddd',
     fontSize: 13,
-    marginBottom: 2,
-  },
-  messageItemLocation: {
-    color: '#999',
-    fontSize: 12,
   },
   messageItemActions: {
     flexDirection: 'row',

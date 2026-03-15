@@ -166,16 +166,16 @@ async def initialize_data():
     if existing_messages > 0:
         return {"status": "already_initialized", "message_count": existing_messages}
     
-    # Sample messages
+    # Sample messages without location
     sample_messages = [
-        {"username": "sarah_jones", "text": "This is amazing! 🔥", "location": "New York", "order": 0},
-        {"username": "mike_photography", "text": "Love the vibes!", "location": "London", "order": 1},
-        {"username": "emma_travels", "text": "Can't wait for more content!", "location": "Paris", "order": 2},
-        {"username": "alex_fitness", "text": "You're killing it! 💪", "location": "Los Angeles", "order": 3},
-        {"username": "lisa_music", "text": "Best stream ever!", "location": "Tokyo", "order": 4},
-        {"username": "david_tech", "text": "This is so cool!", "location": "San Francisco", "order": 5},
-        {"username": "rachel_art", "text": "Amazing energy! ✨", "location": "Berlin", "order": 6},
-        {"username": "tom_chef", "text": "Keep it going!", "location": "Sydney", "order": 7},
+        {"username": "sarah_jones", "text": "This is amazing! 🔥", "order": 0},
+        {"username": "mike_photography", "text": "Love the vibes!", "order": 1},
+        {"username": "emma_travels", "text": "Can't wait for more content!", "order": 2},
+        {"username": "alex_fitness", "text": "You're killing it! 💪", "order": 3},
+        {"username": "lisa_music", "text": "Best stream ever!", "order": 4},
+        {"username": "david_tech", "text": "This is so cool!", "order": 5},
+        {"username": "rachel_art", "text": "Amazing energy! ✨", "order": 6},
+        {"username": "tom_chef", "text": "Keep it going!", "order": 7},
     ]
     
     messages_to_insert = []
