@@ -28,6 +28,14 @@ interface ChatMessage {
   text: string;
   order: number;
   timestamp: string;
+  approved?: boolean;
+}
+
+interface JoinRequest {
+  id: string;
+  username: string;
+  timestamp: string;
+  status: 'pending' | 'approved' | 'denied';
 }
 
 interface AppSettings {
@@ -41,6 +49,7 @@ interface AppSettings {
 export default function InstagramLive() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [displayedMessages, setDisplayedMessages] = useState<ChatMessage[]>([]);
+  const [joinRequests, setJoinRequests] = useState<JoinRequest[]>([]);
   const [settings, setSettings] = useState<AppSettings>({
     id: 'app_settings',
     viewer_count: 1247,
@@ -52,14 +61,17 @@ export default function InstagramLive() {
   const [socket, setSocket] = useState<Socket | null>(null);
   const [permission, requestPermission] = useCameraPermissions();
   const [facing, setFacing] = useState<'front' | 'back'>('front');
+  const [isLive, setIsLive] = useState(false);
   
   // Admin panel states
   const [newUsername, setNewUsername] = useState('');
   const [newMessage, setNewMessage] = useState('');
   const [editingMessage, setEditingMessage] = useState<ChatMessage | null>(null);
   const [viewerCountInput, setViewerCountInput] = useState('');
+  const [showJoinRequests, setShowJoinRequests] = useState(false);
   
   const bottomSheetRef = useRef<BottomSheet>(null);
+  const chatScrollRef = useRef<ScrollView>(null);
   const messageIndexRef = useRef(0);
   const messageIntervalRef = useRef<NodeJS.Timeout | null>(null);
 
@@ -102,6 +114,14 @@ export default function InstagramLive() {
 
     newSocket.on('settings_updated', (updatedSettings: AppSettings) => {
       setSettings(updatedSettings);
+    });
+
+    newSocket.on('new_join_request', (request: JoinRequest) => {
+      setJoinRequests(prev => [...prev, request]);
+    });
+
+    newSocket.on('join_request_updated', (request: JoinRequest) => {
+      setJoinRequests(prev => prev.map(r => r.id === request.id ? request : r));
     });
 
     newSocket.on('disconnect', () => {

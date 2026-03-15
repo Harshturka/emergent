@@ -67,6 +67,19 @@ class AppSettingsUpdate(BaseModel):
     message_speed: Optional[float] = None
     loop_enabled: Optional[bool] = None
 
+
+class JoinRequest(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    username: str
+    status: str = "pending"  # pending, approved, denied
+    timestamp: datetime = Field(default_factory=datetime.utcnow)
+
+class JoinRequestCreate(BaseModel):
+    username: str
+
+class JoinRequestUpdate(BaseModel):
+    status: str  # approved or denied
+
 # Socket.IO Events
 @sio.event
 async def connect(sid, environ):
@@ -157,6 +170,50 @@ async def update_settings(update: AppSettingsUpdate):
     await sio.emit('settings_updated', updated_obj.dict())
     
     return updated_obj
+
+
+# Join Request Endpoints
+@api_router.get("/join-requests", response_model=List[JoinRequest])
+async def get_join_requests():
+    requests = await db.join_requests.find().sort("timestamp", -1).to_list(1000)
+    return [JoinRequest(**req) for req in requests]
+
+@api_router.post("/join-requests", response_model=JoinRequest)
+async def create_join_request(request: JoinRequestCreate):
+    req_dict = request.dict()
+    req_obj = JoinRequest(**req_dict)
+    await db.join_requests.insert_one(req_obj.dict())
+    
+    # Broadcast new join request via WebSocket
+    await sio.emit('new_join_request', req_obj.dict())
+    
+    return req_obj
+
+@api_router.put("/join-requests/{request_id}", response_model=JoinRequest)
+async def update_join_request(request_id: str, update: JoinRequestUpdate):
+    existing = await db.join_requests.find_one({"id": request_id})
+    if not existing:
+        raise HTTPException(status_code=404, detail="Join request not found")
+    
+    update_data = {"status": update.status, "timestamp": datetime.utcnow()}
+    
+    await db.join_requests.update_one({"id": request_id}, {"$set": update_data})
+    
+    updated = await db.join_requests.find_one({"id": request_id})
+    updated_obj = JoinRequest(**updated)
+    
+    # Broadcast update via WebSocket
+    await sio.emit('join_request_updated', updated_obj.dict())
+    
+    return updated_obj
+
+@api_router.delete("/join-requests/{request_id}")
+async def delete_join_request(request_id: str):
+    result = await db.join_requests.delete_one({"id": request_id})
+    if result.deleted_count == 0:
+        raise HTTPException(status_code=404, detail="Join request not found")
+    
+    return {"status": "deleted", "id": request_id}
 
 # Initialize with sample data
 @api_router.post("/initialize")
