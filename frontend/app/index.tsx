@@ -101,6 +101,8 @@ export default function InstagramLive() {
   const [newProfilePic, setNewProfilePic] = useState<string | undefined>();
   const [editingMessage, setEditingMessage] = useState<ChatMessage | null>(null);
   const [viewerCountInput, setViewerCountInput] = useState('100');
+  const [baseViewerCount, setBaseViewerCount] = useState(100); // Base count for fluctuation
+  const [displayedViewerCount, setDisplayedViewerCount] = useState(100); // Fluctuating display count
   const [maxRequestsInput, setMaxRequestsInput] = useState('10');
   const [streamerName, setStreamerName] = useState('');
   const [streamerPic, setStreamerPic] = useState<string | undefined>();
@@ -114,6 +116,7 @@ export default function InstagramLive() {
   const messageIndexRef = useRef(0);
   const messageIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const emojiIntervalRef = useRef<NodeJS.Timeout | null>(null);
+  const viewerCountIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const doubleTapRef = useRef(null);
 
   useEffect(() => {
@@ -123,11 +126,36 @@ export default function InstagramLive() {
     return () => {
       if (messageIntervalRef.current) clearInterval(messageIntervalRef.current);
       if (emojiIntervalRef.current) clearInterval(emojiIntervalRef.current);
+      if (viewerCountIntervalRef.current) clearInterval(viewerCountIntervalRef.current);
       if (socket) socket.disconnect();
     };
   }, []);
 
-  // SUPER FAST emoji generation - 20ms interval!
+  // Viewer count fluctuation - ±10% every 1 second when live
+  useEffect(() => {
+    if (!isLive || baseViewerCount === 0) {
+      if (viewerCountIntervalRef.current) clearInterval(viewerCountIntervalRef.current);
+      setDisplayedViewerCount(baseViewerCount);
+      return;
+    }
+
+    // Initial display
+    setDisplayedViewerCount(baseViewerCount);
+
+    viewerCountIntervalRef.current = setInterval(() => {
+      const fluctuation = baseViewerCount * 0.1; // 10% of base count
+      const min = Math.max(0, Math.floor(baseViewerCount - fluctuation));
+      const max = Math.ceil(baseViewerCount + fluctuation);
+      const randomCount = Math.floor(Math.random() * (max - min + 1)) + min;
+      setDisplayedViewerCount(randomCount);
+    }, 1000); // Fluctuate every 1 second
+
+    return () => {
+      if (viewerCountIntervalRef.current) clearInterval(viewerCountIntervalRef.current);
+    };
+  }, [isLive, baseViewerCount]);
+
+  // Fast emoji generation - 130ms interval
   useEffect(() => {
     if (!isLive) {
       if (emojiIntervalRef.current) clearInterval(emojiIntervalRef.current);
@@ -137,7 +165,7 @@ export default function InstagramLive() {
 
     emojiIntervalRef.current = setInterval(() => {
       createFloatingEmoji();
-    }, 20); // SUPER FAST: 20ms = 50 emojis per second!
+    }, 130); // 130ms = ~7-8 emojis per second
 
     return () => {
       if (emojiIntervalRef.current) clearInterval(emojiIntervalRef.current);
@@ -162,6 +190,9 @@ export default function InstagramLive() {
     });
     newSocket.on('settings_updated', (updatedSettings: AppSettings) => {
       setSettings(updatedSettings);
+      // Update base viewer count when settings are updated via WebSocket
+      setBaseViewerCount(updatedSettings.viewer_count);
+      setViewerCountInput(updatedSettings.viewer_count.toString());
     });
     newSocket.on('new_join_request', (request: JoinRequest) => {
       setJoinRequests(prev => {
@@ -202,6 +233,8 @@ export default function InstagramLive() {
       setMessages(messagesData);
       setSettings(settingsData);
       setViewerCountInput(settingsData.viewer_count.toString());
+      setBaseViewerCount(settingsData.viewer_count);
+      setDisplayedViewerCount(settingsData.viewer_count);
       setMaxRequestsInput((settingsData.max_join_requests || 10).toString());
       const pendingRequests = joinReqData.filter((r: JoinRequest) => r.status === 'pending');
       setJoinRequests(pendingRequests.slice(0, settingsData.max_join_requests || 10));
@@ -382,10 +415,14 @@ export default function InstagramLive() {
 
   const handleUpdateViewerCount = async () => {
     const count = parseInt(viewerCountInput);
-    if (isNaN(count)) {
-      Alert.alert('Error', 'Please enter a valid number');
+    if (isNaN(count) || count < 0) {
+      Alert.alert('Error', 'Please enter a valid positive number');
       return;
     }
+    
+    // Update base viewer count for fluctuation
+    setBaseViewerCount(count);
+    setDisplayedViewerCount(count);
     
     try {
       await fetch(`${EXPO_PUBLIC_BACKEND_URL}/api/settings`, {
@@ -698,7 +735,7 @@ export default function InstagramLive() {
             
             <View style={styles.viewerBadge}>
               <Ionicons name="eye" size={14} color="#fff" />
-              <Text style={styles.viewerCount}>{settings.viewer_count >= 1000 ? `${(settings.viewer_count / 1000).toFixed(1)}K` : settings.viewer_count}</Text>
+              <Text style={styles.viewerCount}>{displayedViewerCount >= 1000 ? `${(displayedViewerCount / 1000).toFixed(1)}K` : displayedViewerCount}</Text>
             </View>
             
             <TouchableOpacity 
@@ -785,18 +822,10 @@ export default function InstagramLive() {
             />
           </View>
           
-          {/* Bottom Controls - Heart + Join Request Button */}
+          {/* Bottom Controls - Heart Only */}
           <View style={styles.bottomControls}>
             <TouchableOpacity style={styles.heartButton} onPress={createFloatingEmoji}>
               <Ionicons name="heart" size={32} color="#ff3b5c" />
-            </TouchableOpacity>
-            
-            <TouchableOpacity 
-              style={styles.joinRequestButton}
-              onPress={() => setShowJoinRequestModal(true)}
-            >
-              <Ionicons name="person-add" size={24} color="#fff" />
-              <Text style={styles.joinRequestButtonText}>Join</Text>
             </TouchableOpacity>
           </View>
           
@@ -1114,6 +1143,19 @@ export default function InstagramLive() {
               <View style={styles.adminSection}>
                 <Text style={styles.sectionTitle}>Join Requests ({joinRequests.length}/{settings.max_join_requests})</Text>
                 <Text style={styles.setupHint}>You can manage up to {settings.max_join_requests} join requests</Text>
+                
+                {/* Create Join Request Button */}
+                <TouchableOpacity
+                  style={styles.createRequestButton}
+                  onPress={() => {
+                    bottomSheetRef.current?.close();
+                    setTimeout(() => setShowJoinRequestModal(true), 300);
+                  }}
+                >
+                  <Ionicons name="person-add" size={20} color="#fff" />
+                  <Text style={styles.buttonText}>Create Join Request</Text>
+                </TouchableOpacity>
+                
                 {joinRequests.length === 0 ? (
                   <View style={styles.emptyState}>
                     <Ionicons name="checkmark-circle" size={48} color="#10b981" />
@@ -1681,6 +1723,16 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     justifyContent: 'center',
     marginBottom: 12,
+  },
+  createRequestButton: {
+    backgroundColor: '#3b82f6',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 14,
+    borderRadius: 8,
+    marginBottom: 16,
+    gap: 8,
   },
   buttonText: {
     color: '#fff',
