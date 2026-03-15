@@ -11,6 +11,7 @@ import {
   Dimensions,
   Platform,
   Alert,
+  FlatList,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -28,7 +29,6 @@ interface ChatMessage {
   text: string;
   order: number;
   timestamp: string;
-  approved?: boolean;
 }
 
 interface JoinRequest {
@@ -46,32 +46,42 @@ interface AppSettings {
   timestamp: string;
 }
 
+interface FloatingEmoji {
+  id: string;
+  emoji: string;
+  animation: Animated.Value;
+  translateX: number;
+}
+
+const EMOJIS = ['❤️', '😍', '🔥', '👏', '💯', '✨', '🎉'];
+
 export default function InstagramLive() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [displayedMessages, setDisplayedMessages] = useState<ChatMessage[]>([]);
   const [joinRequests, setJoinRequests] = useState<JoinRequest[]>([]);
   const [settings, setSettings] = useState<AppSettings>({
     id: 'app_settings',
-    viewer_count: 1247,
+    viewer_count: 0,
     message_speed: 3.0,
     loop_enabled: true,
     timestamp: new Date().toISOString(),
   });
-  const [hearts, setHearts] = useState<{ id: string; animation: Animated.Value }[]>([]);
+  const [floatingEmojis, setFloatingEmojis] = useState<FloatingEmoji[]>([]);
   const [socket, setSocket] = useState<Socket | null>(null);
   const [permission, requestPermission] = useCameraPermissions();
   const [facing, setFacing] = useState<'front' | 'back'>('front');
   const [isLive, setIsLive] = useState(false);
+  const [showPreLiveSetup, setShowPreLiveSetup] = useState(true);
   
   // Admin panel states
   const [newUsername, setNewUsername] = useState('');
   const [newMessage, setNewMessage] = useState('');
   const [editingMessage, setEditingMessage] = useState<ChatMessage | null>(null);
-  const [viewerCountInput, setViewerCountInput] = useState('');
+  const [viewerCountInput, setViewerCountInput] = useState('100');
   const [showJoinRequests, setShowJoinRequests] = useState(false);
   
   const bottomSheetRef = useRef<BottomSheet>(null);
-  const chatScrollRef = useRef<ScrollView>(null);
+  const chatScrollRef = useRef<FlatList>(null);
   const messageIndexRef = useRef(0);
   const messageIntervalRef = useRef<NodeJS.Timeout | null>(null);
 
@@ -133,21 +143,22 @@ export default function InstagramLive() {
 
   const initializeApp = async () => {
     try {
-      // Initialize sample data
       await fetch(`${EXPO_PUBLIC_BACKEND_URL}/api/initialize`, {
         method: 'POST',
       });
       
-      // Fetch messages
       const messagesRes = await fetch(`${EXPO_PUBLIC_BACKEND_URL}/api/messages`);
       const messagesData = await messagesRes.json();
       setMessages(messagesData);
       
-      // Fetch settings
       const settingsRes = await fetch(`${EXPO_PUBLIC_BACKEND_URL}/api/settings`);
       const settingsData = await settingsRes.json();
       setSettings(settingsData);
       setViewerCountInput(settingsData.viewer_count.toString());
+
+      const joinReqRes = await fetch(`${EXPO_PUBLIC_BACKEND_URL}/api/join-requests`);
+      const joinReqData = await joinReqRes.json();
+      setJoinRequests(joinReqData.filter((r: JoinRequest) => r.status === 'pending'));
     } catch (error) {
       console.error('Error initializing app:', error);
     }
@@ -155,7 +166,7 @@ export default function InstagramLive() {
 
   // Message loop effect
   useEffect(() => {
-    if (messages.length === 0 || !settings.loop_enabled) return;
+    if (messages.length === 0 || !settings.loop_enabled || !isLive) return;
 
     if (messageIntervalRef.current) {
       clearInterval(messageIntervalRef.current);
@@ -163,7 +174,14 @@ export default function InstagramLive() {
 
     messageIntervalRef.current = setInterval(() => {
       const nextMessage = messages[messageIndexRef.current % messages.length];
-      setDisplayedMessages(prev => [...prev.slice(-4), nextMessage]);
+      setDisplayedMessages(prev => {
+        const newMessages = [...prev, nextMessage];
+        // Auto scroll to bottom
+        setTimeout(() => {
+          chatScrollRef.current?.scrollToEnd({ animated: true });
+        }, 100);
+        return newMessages;
+      });
       messageIndexRef.current += 1;
     }, settings.message_speed * 1000);
 
@@ -172,21 +190,23 @@ export default function InstagramLive() {
         clearInterval(messageIntervalRef.current);
       }
     };
-  }, [messages, settings.loop_enabled, settings.message_speed]);
+  }, [messages, settings.loop_enabled, settings.message_speed, isLive]);
 
-  // Heart animation
-  const createHeart = () => {
-    const id = Date.now().toString();
+  // Emoji animation
+  const createFloatingEmoji = () => {
+    const id = Date.now().toString() + Math.random();
+    const emoji = EMOJIS[Math.floor(Math.random() * EMOJIS.length)];
     const animation = new Animated.Value(0);
+    const translateX = (Math.random() - 0.5) * 40;
     
-    setHearts(prev => [...prev, { id, animation }]);
+    setFloatingEmojis(prev => [...prev, { id, emoji, animation, translateX }]);
     
     Animated.timing(animation, {
       toValue: 1,
-      duration: 2000,
+      duration: 2500,
       useNativeDriver: true,
     }).start(() => {
-      setHearts(prev => prev.filter(h => h.id !== id));
+      setFloatingEmojis(prev => prev.filter(e => e.id !== id));
     });
   };
 
@@ -211,8 +231,7 @@ export default function InstagramLive() {
       if (response.ok) {
         setNewUsername('');
         setNewMessage('');
-        // Close admin panel
-        bottomSheetRef.current?.close();
+        if (isLive) bottomSheetRef.current?.close();
       }
     } catch (error) {
       console.error('Error adding message:', error);
@@ -237,8 +256,7 @@ export default function InstagramLive() {
         setEditingMessage(null);
         setNewUsername('');
         setNewMessage('');
-        // Close admin panel
-        bottomSheetRef.current?.close();
+        if (isLive) bottomSheetRef.current?.close();
       }
     } catch (error) {
       console.error('Error updating message:', error);
@@ -270,8 +288,7 @@ export default function InstagramLive() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ viewer_count: count }),
       });
-      // Close admin panel
-      bottomSheetRef.current?.close();
+      if (isLive) bottomSheetRef.current?.close();
     } catch (error) {
       console.error('Error updating viewer count:', error);
       Alert.alert('Error', 'Failed to update viewer count');
@@ -302,6 +319,31 @@ export default function InstagramLive() {
     }
   };
 
+  const handleApproveJoinRequest = async (id: string) => {
+    try {
+      await fetch(`${EXPO_PUBLIC_BACKEND_URL}/api/join-requests/${id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'approved' }),
+      });
+    } catch (error) {
+      console.error('Error approving request:', error);
+    }
+  };
+
+  const handleDenyJoinRequest = async (id: string) => {
+    try {
+      await fetch(`${EXPO_PUBLIC_BACKEND_URL}/api/join-requests/${id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'denied' }),
+      });
+      setJoinRequests(prev => prev.filter(r => r.id !== id));
+    } catch (error) {
+      console.error('Error denying request:', error);
+    }
+  };
+
   const startEditMessage = (message: ChatMessage) => {
     setEditingMessage(message);
     setNewUsername(message.username);
@@ -310,6 +352,31 @@ export default function InstagramLive() {
 
   const toggleCameraFacing = () => {
     setFacing(current => (current === 'back' ? 'front' : 'back'));
+  };
+
+  const handleGoLive = () => {
+    setShowPreLiveSetup(false);
+    setIsLive(true);
+  };
+
+  const handleEndLive = () => {
+    Alert.alert(
+      'End Live Stream?',
+      'Are you sure you want to end this live stream?',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'End',
+          style: 'destructive',
+          onPress: () => {
+            setIsLive(false);
+            setShowPreLiveSetup(true);
+            setDisplayedMessages([]);
+            messageIndexRef.current = 0;
+          },
+        },
+      ]
+    );
   };
 
   if (!permission) {
@@ -327,15 +394,96 @@ export default function InstagramLive() {
     );
   }
 
+  // Pre-Live Setup Screen
+  if (showPreLiveSetup && !isLive) {
+    return (
+      <GestureHandlerRootView style={styles.container}>
+        <StatusBar barStyle="light-content" />
+        <SafeAreaView style={styles.safeArea} edges={['top']}>
+          <View style={styles.setupContainer}>
+            {/* Camera Preview */}
+            <View style={styles.cameraPreview}>
+              <CameraView style={styles.camera} facing={facing}>
+                <TouchableOpacity style={styles.flipButton} onPress={toggleCameraFacing}>
+                  <Ionicons name="camera-reverse" size={28} color="#fff" />
+                </TouchableOpacity>
+              </CameraView>
+            </View>
+
+            {/* Setup Panel */}
+            <View style={styles.setupPanel}>
+              <Text style={styles.setupTitle}>Go Live Setup</Text>
+              
+              <View style={styles.setupSection}>
+                <Text style={styles.setupLabel}>Starting Viewer Count</Text>
+                <TextInput
+                  style={styles.setupInput}
+                  value={viewerCountInput}
+                  onChangeText={setViewerCountInput}
+                  placeholder="Enter viewer count"
+                  placeholderTextColor="#666"
+                  keyboardType="numeric"
+                />
+              </View>
+
+              <View style={styles.setupSection}>
+                <Text style={styles.setupLabel}>Message Speed: {settings.message_speed}s</Text>
+                <View style={styles.speedButtons}>
+                  {[1, 2, 3, 4, 5].map(speed => (
+                    <TouchableOpacity
+                      key={speed}
+                      style={[
+                        styles.speedButton,
+                        settings.message_speed === speed && styles.speedButtonActive,
+                      ]}
+                      onPress={() => handleUpdateMessageSpeed(speed)}
+                    >
+                      <Text
+                        style={[
+                          styles.speedButtonText,
+                          settings.message_speed === speed && styles.speedButtonTextActive,
+                        ]}
+                      >
+                        {speed}s
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              </View>
+
+              <View style={styles.setupSection}>
+                <TouchableOpacity style={styles.toggleRow} onPress={handleToggleLoop}>
+                  <Text style={styles.setupLabel}>Loop Messages</Text>
+                  <View style={[styles.toggle, settings.loop_enabled && styles.toggleActive]}>
+                    <View style={[styles.toggleThumb, settings.loop_enabled && styles.toggleThumbActive]} />
+                  </View>
+                </TouchableOpacity>
+              </View>
+
+              <View style={styles.setupSection}>
+                <Text style={styles.setupLabel}>Ready Messages: {messages.length}</Text>
+                <Text style={styles.setupHint}>You can manage messages after going live</Text>
+              </View>
+
+              <TouchableOpacity style={styles.goLiveButton} onPress={handleGoLive}>
+                <Ionicons name="videocam" size={24} color="#fff" style={{ marginRight: 8 }} />
+                <Text style={styles.goLiveText}>GO LIVE</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </SafeAreaView>
+      </GestureHandlerRootView>
+    );
+  }
+
+  // Live Stream Screen
   return (
     <GestureHandlerRootView style={styles.container}>
       <StatusBar barStyle="light-content" />
       <SafeAreaView style={styles.safeArea} edges={['top']}>
-        {/* Video Container with Camera */}
         <View style={styles.videoContainer}>
           {/* Camera View */}
           <CameraView style={styles.camera} facing={facing}>
-            {/* Camera flip button */}
             <TouchableOpacity style={styles.flipButton} onPress={toggleCameraFacing}>
               <Ionicons name="camera-reverse" size={28} color="#fff" />
             </TouchableOpacity>
@@ -353,80 +501,94 @@ export default function InstagramLive() {
               <Text style={styles.viewerCount}>{settings.viewer_count.toLocaleString()}</Text>
             </View>
             
-            <TouchableOpacity style={styles.closeButton}>
+            <TouchableOpacity style={styles.closeButton} onPress={handleEndLive}>
               <Ionicons name="close" size={28} color="#fff" />
             </TouchableOpacity>
           </View>
+
+          {/* Join Requests Notification */}
+          {joinRequests.length > 0 && (
+            <TouchableOpacity
+              style={styles.joinRequestBadge}
+              onPress={() => {
+                setShowJoinRequests(true);
+                bottomSheetRef.current?.expand();
+              }}
+            >
+              <Ionicons name="person-add" size={18} color="#fff" />
+              <Text style={styles.joinRequestCount}>{joinRequests.length}</Text>
+              <Text style={styles.joinRequestText}>Join Request{joinRequests.length > 1 ? 's' : ''}</Text>
+            </TouchableOpacity>
+          )}
           
-          {/* Chat Messages */}
+          {/* Scrollable Chat Messages */}
           <View style={styles.chatContainer}>
-            {displayedMessages.map((msg, index) => (
-              <Animated.View
-                key={`${msg.id}-${index}`}
-                style={[
-                  styles.chatMessage,
-                  {
-                    opacity: 1 - (displayedMessages.length - index - 1) * 0.15,
-                  },
-                ]}
-              >
-                <Text style={styles.username}>{msg.username}</Text>
-                <Text style={styles.messageText}>{msg.text}</Text>
-              </Animated.View>
-            ))}
+            <FlatList
+              ref={chatScrollRef}
+              data={displayedMessages}
+              keyExtractor={(item, index) => `${item.id}-${index}`}
+              renderItem={({ item }) => (
+                <View style={styles.chatMessage}>
+                  <Text style={styles.username}>{item.username}</Text>
+                  <Text style={styles.messageText}>{item.text}</Text>
+                </View>
+              )}
+              contentContainerStyle={styles.chatContent}
+              showsVerticalScrollIndicator={false}
+            />
           </View>
           
           {/* Bottom Controls */}
           <View style={styles.bottomControls}>
-            <TouchableOpacity style={styles.heartButton} onPress={createHeart}>
+            <TouchableOpacity style={styles.emojiButton} onPress={createFloatingEmoji}>
               <Ionicons name="heart" size={32} color="#fff" />
             </TouchableOpacity>
             
             <TouchableOpacity 
               style={styles.adminButton}
-              onPress={() => bottomSheetRef.current?.expand()}
+              onPress={() => {
+                setShowJoinRequests(false);
+                bottomSheetRef.current?.expand();
+              }}
             >
               <Ionicons name="settings" size={24} color="#fff" />
               <Text style={styles.adminButtonText}>Admin</Text>
             </TouchableOpacity>
           </View>
           
-          {/* Floating Hearts */}
-          {hearts.map(heart => (
-            <Animated.View
-              key={heart.id}
+          {/* Floating Emojis */}
+          {floatingEmojis.map(item => (
+            <Animated.Text
+              key={item.id}
               style={[
-                styles.floatingHeart,
+                styles.floatingEmoji,
                 {
-                  opacity: heart.animation.interpolate({
-                    inputRange: [0, 0.5, 1],
-                    outputRange: [1, 1, 0],
+                  opacity: item.animation.interpolate({
+                    inputRange: [0, 0.3, 0.7, 1],
+                    outputRange: [0, 1, 1, 0],
                   }),
                   transform: [
                     {
-                      translateY: heart.animation.interpolate({
+                      translateY: item.animation.interpolate({
                         inputRange: [0, 1],
-                        outputRange: [0, -height * 0.6],
+                        outputRange: [0, -height * 0.4],
                       }),
                     },
                     {
-                      translateX: heart.animation.interpolate({
-                        inputRange: [0, 0.5, 1],
-                        outputRange: [0, 30, -20],
-                      }),
+                      translateX: item.translateX,
                     },
                     {
-                      scale: heart.animation.interpolate({
-                        inputRange: [0, 0.5, 1],
-                        outputRange: [1, 1.2, 0.8],
+                      scale: item.animation.interpolate({
+                        inputRange: [0, 0.2, 1],
+                        outputRange: [0.5, 1, 0.8],
                       }),
                     },
                   ],
                 },
               ]}
             >
-              <Ionicons name="heart" size={50} color="#ff3b5c" />
-            </Animated.View>
+              {item.emoji}
+            </Animated.Text>
           ))}
         </View>
         
@@ -440,139 +602,183 @@ export default function InstagramLive() {
           handleIndicatorStyle={styles.bottomSheetIndicator}
         >
           <BottomSheetScrollView style={styles.adminPanel}>
-            <Text style={styles.adminTitle}>Admin Controls</Text>
-            
-            {/* Viewer Count */}
-            <View style={styles.adminSection}>
-              <Text style={styles.sectionTitle}>Viewer Count</Text>
-              <View style={styles.inputRow}>
-                <TextInput
-                  style={styles.input}
-                  value={viewerCountInput}
-                  onChangeText={setViewerCountInput}
-                  placeholder="Enter viewer count"
-                  placeholderTextColor="#666"
-                  keyboardType="numeric"
-                />
-                <TouchableOpacity style={styles.updateButton} onPress={handleUpdateViewerCount}>
-                  <Text style={styles.buttonText}>Update</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-            
-            {/* Message Speed */}
-            <View style={styles.adminSection}>
-              <Text style={styles.sectionTitle}>Message Speed: {settings.message_speed}s</Text>
-              <View style={styles.speedButtons}>
-                {[1, 2, 3, 4, 5].map(speed => (
-                  <TouchableOpacity
-                    key={speed}
-                    style={[
-                      styles.speedButton,
-                      settings.message_speed === speed && styles.speedButtonActive,
-                    ]}
-                    onPress={() => handleUpdateMessageSpeed(speed)}
-                  >
-                    <Text
-                      style={[
-                        styles.speedButtonText,
-                        settings.message_speed === speed && styles.speedButtonTextActive,
-                      ]}
-                    >
-                      {speed}s
-                    </Text>
+            {showJoinRequests ? (
+              <>
+                <View style={styles.adminHeader}>
+                  <TouchableOpacity onPress={() => setShowJoinRequests(false)}>
+                    <Ionicons name="arrow-back" size={24} color="#fff" />
                   </TouchableOpacity>
-                ))}
-              </View>
-            </View>
-            
-            {/* Loop Toggle */}
-            <View style={styles.adminSection}>
-              <TouchableOpacity style={styles.toggleRow} onPress={handleToggleLoop}>
-                <Text style={styles.sectionTitle}>Loop Messages</Text>
-                <View style={[styles.toggle, settings.loop_enabled && styles.toggleActive]}>
-                  <View style={[styles.toggleThumb, settings.loop_enabled && styles.toggleThumbActive]} />
+                  <Text style={styles.adminTitle}>Join Requests ({joinRequests.length})</Text>
                 </View>
-              </TouchableOpacity>
-            </View>
-            
-            {/* Add/Edit Message */}
-            <View style={styles.adminSection}>
-              <Text style={styles.sectionTitle}>
-                {editingMessage ? 'Edit Message' : 'Add New Message'}
-              </Text>
-              <TextInput
-                style={styles.input}
-                value={newUsername}
-                onChangeText={setNewUsername}
-                placeholder="Username"
-                placeholderTextColor="#666"
-              />
-              <TextInput
-                style={styles.input}
-                value={newMessage}
-                onChangeText={setNewMessage}
-                placeholder="Message text"
-                placeholderTextColor="#666"
-                multiline
-              />
-              <View style={styles.buttonRow}>
-                {editingMessage ? (
-                  <>
-                    <TouchableOpacity
-                      style={[styles.actionButton, styles.updateButtonFull]}
-                      onPress={handleUpdateMessage}
-                    >
+
+                {joinRequests.length === 0 ? (
+                  <View style={styles.emptyState}>
+                    <Ionicons name="checkmark-circle" size={48} color="#10b981" />
+                    <Text style={styles.emptyText}>No pending requests</Text>
+                  </View>
+                ) : (
+                  joinRequests.map(request => (
+                    <View key={request.id} style={styles.joinRequestItem}>
+                      <View style={styles.joinRequestInfo}>
+                        <Ionicons name="person-circle" size={40} color="#666" />
+                        <View style={styles.joinRequestDetails}>
+                          <Text style={styles.joinRequestUsername}>{request.username}</Text>
+                          <Text style={styles.joinRequestTime}>
+                            {new Date(request.timestamp).toLocaleTimeString()}
+                          </Text>
+                        </View>
+                      </View>
+                      <View style={styles.joinRequestActions}>
+                        <TouchableOpacity
+                          style={[styles.joinRequestButton, styles.approveButton]}
+                          onPress={() => handleApproveJoinRequest(request.id)}
+                        >
+                          <Text style={styles.buttonText}>Approve</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={[styles.joinRequestButton, styles.denyButton]}
+                          onPress={() => handleDenyJoinRequest(request.id)}
+                        >
+                          <Text style={styles.buttonText}>Deny</Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  ))
+                )}
+              </>
+            ) : (
+              <>
+                <Text style={styles.adminTitle}>Admin Controls</Text>
+                
+                <View style={styles.adminSection}>
+                  <Text style={styles.sectionTitle}>Viewer Count</Text>
+                  <View style={styles.inputRow}>
+                    <TextInput
+                      style={styles.input}
+                      value={viewerCountInput}
+                      onChangeText={setViewerCountInput}
+                      placeholder="Enter viewer count"
+                      placeholderTextColor="#666"
+                      keyboardType="numeric"
+                    />
+                    <TouchableOpacity style={styles.updateButton} onPress={handleUpdateViewerCount}>
                       <Text style={styles.buttonText}>Update</Text>
                     </TouchableOpacity>
-                    <TouchableOpacity
-                      style={[styles.actionButton, styles.cancelButton]}
-                      onPress={() => {
-                        setEditingMessage(null);
-                        setNewUsername('');
-                        setNewMessage('');
-                      }}
-                    >
-                      <Text style={styles.buttonText}>Cancel</Text>
-                    </TouchableOpacity>
-                  </>
-                ) : (
-                  <TouchableOpacity
-                    style={[styles.actionButton, styles.addButton]}
-                    onPress={handleAddMessage}
-                  >
-                    <Text style={styles.buttonText}>Add Message</Text>
-                  </TouchableOpacity>
-                )}
-              </View>
-            </View>
-            
-            {/* Message List */}
-            <View style={styles.adminSection}>
-              <Text style={styles.sectionTitle}>Messages ({messages.length})</Text>
-              {messages.map(msg => (
-                <View key={msg.id} style={styles.messageItem}>
-                  <View style={styles.messageItemContent}>
-                    <Text style={styles.messageItemUsername}>{msg.username}</Text>
-                    <Text style={styles.messageItemText}>{msg.text}</Text>
-                  </View>
-                  <View style={styles.messageItemActions}>
-                    <TouchableOpacity
-                      style={styles.iconButton}
-                      onPress={() => startEditMessage(msg)}
-                    >
-                      <Ionicons name="pencil" size={20} color="#3b82f6" />
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={styles.iconButton}
-                      onPress={() => handleDeleteMessage(msg.id)}
-                    >
-                      <Ionicons name="trash" size={20} color="#ef4444" />
-                    </TouchableOpacity>
                   </View>
                 </View>
-              ))}
-            </View>
+                
+                <View style={styles.adminSection}>
+                  <Text style={styles.sectionTitle}>Message Speed: {settings.message_speed}s</Text>
+                  <View style={styles.speedButtons}>
+                    {[1, 2, 3, 4, 5].map(speed => (
+                      <TouchableOpacity
+                        key={speed}
+                        style={[
+                          styles.speedButton,
+                          settings.message_speed === speed && styles.speedButtonActive,
+                        ]}
+                        onPress={() => handleUpdateMessageSpeed(speed)}
+                      >
+                        <Text
+                          style={[
+                            styles.speedButtonText,
+                            settings.message_speed === speed && styles.speedButtonTextActive,
+                          ]}
+                        >
+                          {speed}s
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                </View>
+                
+                <View style={styles.adminSection}>
+                  <TouchableOpacity style={styles.toggleRow} onPress={handleToggleLoop}>
+                    <Text style={styles.sectionTitle}>Loop Messages</Text>
+                    <View style={[styles.toggle, settings.loop_enabled && styles.toggleActive]}>
+                      <View style={[styles.toggleThumb, settings.loop_enabled && styles.toggleThumbActive]} />
+                    </View>
+                  </TouchableOpacity>
+                </View>
+                
+                <View style={styles.adminSection}>
+                  <Text style={styles.sectionTitle}>
+                    {editingMessage ? 'Edit Message' : 'Add New Message'}
+                  </Text>
+                  <TextInput
+                    style={styles.input}
+                    value={newUsername}
+                    onChangeText={setNewUsername}
+                    placeholder="Username"
+                    placeholderTextColor="#666"
+                  />
+                  <TextInput
+                    style={[styles.input, styles.multilineInput]}
+                    value={newMessage}
+                    onChangeText={setNewMessage}
+                    placeholder="Message text"
+                    placeholderTextColor="#666"
+                    multiline
+                    numberOfLines={3}
+                  />
+                  <View style={styles.buttonRow}>
+                    {editingMessage ? (
+                      <>
+                        <TouchableOpacity
+                          style={[styles.actionButton, styles.updateButtonFull]}
+                          onPress={handleUpdateMessage}
+                        >
+                          <Text style={styles.buttonText}>Update</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={[styles.actionButton, styles.cancelButton]}
+                          onPress={() => {
+                            setEditingMessage(null);
+                            setNewUsername('');
+                            setNewMessage('');
+                          }}
+                        >
+                          <Text style={styles.buttonText}>Cancel</Text>
+                        </TouchableOpacity>
+                      </>
+                    ) : (
+                      <TouchableOpacity
+                        style={[styles.actionButton, styles.addButton]}
+                        onPress={handleAddMessage}
+                      >
+                        <Text style={styles.buttonText}>Add Message</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                </View>
+                
+                <View style={styles.adminSection}>
+                  <Text style={styles.sectionTitle}>Messages ({messages.length})</Text>
+                  {messages.map(msg => (
+                    <View key={msg.id} style={styles.messageItem}>
+                      <View style={styles.messageItemContent}>
+                        <Text style={styles.messageItemUsername}>{msg.username}</Text>
+                        <Text style={styles.messageItemText}>{msg.text}</Text>
+                      </View>
+                      <View style={styles.messageItemActions}>
+                        <TouchableOpacity
+                          style={styles.iconButton}
+                          onPress={() => startEditMessage(msg)}
+                        >
+                          <Ionicons name="pencil" size={20} color="#3b82f6" />
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={styles.iconButton}
+                          onPress={() => handleDeleteMessage(msg.id)}
+                        >
+                          <Ionicons name="trash" size={20} color="#ef4444" />
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  ))}
+                </View>
+              </>
+            )}
           </BottomSheetScrollView>
         </BottomSheet>
       </SafeAreaView>
@@ -606,6 +812,62 @@ const styles = StyleSheet.create({
   },
   safeArea: {
     flex: 1,
+  },
+  setupContainer: {
+    flex: 1,
+  },
+  cameraPreview: {
+    flex: 1,
+    position: 'relative',
+  },
+  setupPanel: {
+    backgroundColor: '#1a1a1a',
+    padding: 20,
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+  },
+  setupTitle: {
+    fontSize: 24,
+    fontWeight: '700',
+    color: '#fff',
+    marginBottom: 20,
+  },
+  setupSection: {
+    marginBottom: 20,
+  },
+  setupLabel: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: '#fff',
+    marginBottom: 8,
+  },
+  setupInput: {
+    backgroundColor: '#2a2a2a',
+    color: '#fff',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderRadius: 8,
+    fontSize: 15,
+  },
+  setupHint: {
+    fontSize: 13,
+    color: '#666',
+    marginTop: 4,
+  },
+  goLiveButton: {
+    backgroundColor: '#ff3b5c',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 16,
+    borderRadius: 12,
+    marginTop: 10,
+  },
+  goLiveText: {
+    color: '#fff',
+    fontSize: 18,
+    fontWeight: '700',
+    letterSpacing: 1,
   },
   videoContainer: {
     flex: 1,
@@ -673,11 +935,43 @@ const styles = StyleSheet.create({
     marginLeft: 'auto',
     padding: 4,
   },
+  joinRequestBadge: {
+    position: 'absolute',
+    top: 80,
+    left: 16,
+    right: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(59, 130, 246, 0.95)',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderRadius: 8,
+    gap: 10,
+  },
+  joinRequestCount: {
+    backgroundColor: '#fff',
+    color: '#3b82f6',
+    fontSize: 12,
+    fontWeight: '700',
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 10,
+  },
+  joinRequestText: {
+    color: '#fff',
+    fontSize: 14,
+    fontWeight: '600',
+    flex: 1,
+  },
   chatContainer: {
     position: 'absolute',
     bottom: 100,
     left: 16,
     right: 80,
+    height: 200,
+  },
+  chatContent: {
+    paddingVertical: 8,
     gap: 8,
   },
   chatMessage: {
@@ -705,7 +999,7 @@ const styles = StyleSheet.create({
     gap: 16,
     alignItems: 'center',
   },
-  heartButton: {
+  emojiButton: {
     padding: 8,
   },
   adminButton: {
@@ -721,10 +1015,11 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: '600',
   },
-  floatingHeart: {
+  floatingEmoji: {
     position: 'absolute',
     bottom: 100,
     right: 30,
+    fontSize: 30,
   },
   bottomSheetBackground: {
     backgroundColor: '#1a1a1a',
@@ -736,11 +1031,67 @@ const styles = StyleSheet.create({
     flex: 1,
     paddingHorizontal: 20,
   },
+  adminHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 16,
+    marginBottom: 20,
+  },
   adminTitle: {
     fontSize: 24,
     fontWeight: '700',
     color: '#fff',
     marginBottom: 24,
+  },
+  emptyState: {
+    alignItems: 'center',
+    paddingVertical: 40,
+  },
+  emptyText: {
+    color: '#666',
+    fontSize: 16,
+    marginTop: 12,
+  },
+  joinRequestItem: {
+    backgroundColor: '#2a2a2a',
+    padding: 16,
+    borderRadius: 12,
+    marginBottom: 12,
+  },
+  joinRequestInfo: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 12,
+    gap: 12,
+  },
+  joinRequestDetails: {
+    flex: 1,
+  },
+  joinRequestUsername: {
+    color: '#fff',
+    fontSize: 16,
+    fontWeight: '600',
+    marginBottom: 4,
+  },
+  joinRequestTime: {
+    color: '#666',
+    fontSize: 13,
+  },
+  joinRequestActions: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  joinRequestButton: {
+    flex: 1,
+    paddingVertical: 10,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  approveButton: {
+    backgroundColor: '#10b981',
+  },
+  denyButton: {
+    backgroundColor: '#ef4444',
   },
   adminSection: {
     marginBottom: 28,
@@ -764,6 +1115,10 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     fontSize: 15,
     marginBottom: 12,
+  },
+  multilineInput: {
+    height: 80,
+    textAlignVertical: 'top',
   },
   updateButton: {
     backgroundColor: '#3b82f6',
