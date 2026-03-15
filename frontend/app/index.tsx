@@ -12,6 +12,7 @@ import {
   Alert,
   FlatList,
   Image,
+  Modal,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -91,6 +92,7 @@ export default function InstagramLive() {
   const [isLive, setIsLive] = useState(false);
   const [showPreLiveSetup, setShowPreLiveSetup] = useState(true);
   const [showMenu, setShowMenu] = useState(false);
+  const [showJoinRequestModal, setShowJoinRequestModal] = useState(false);
   
   // Admin panel states
   const [currentAdminTab, setCurrentAdminTab] = useState<'controls' | 'messages' | 'requests' | 'streamer'>('controls');
@@ -102,6 +104,10 @@ export default function InstagramLive() {
   const [maxRequestsInput, setMaxRequestsInput] = useState('10');
   const [streamerName, setStreamerName] = useState('');
   const [streamerPic, setStreamerPic] = useState<string | undefined>();
+  
+  // Join request form
+  const [requestUsername, setRequestUsername] = useState('');
+  const [requestProfilePic, setRequestProfilePic] = useState<string | undefined>();
   
   const bottomSheetRef = useRef<BottomSheet>(null);
   const chatScrollRef = useRef<FlatList>(null);
@@ -121,16 +127,17 @@ export default function InstagramLive() {
     };
   }, []);
 
-  // Very fast auto-emoji generation - rapid fire!
+  // SUPER FAST emoji generation - 20ms interval!
   useEffect(() => {
     if (!isLive) {
       if (emojiIntervalRef.current) clearInterval(emojiIntervalRef.current);
+      setFloatingEmojis([]); // Clear emojis when not live
       return;
     }
 
     emojiIntervalRef.current = setInterval(() => {
       createFloatingEmoji();
-    }, 400); // Very fast: every 0.4 seconds (rapid succession)
+    }, 20); // SUPER FAST: 20ms = 50 emojis per second!
 
     return () => {
       if (emojiIntervalRef.current) clearInterval(emojiIntervalRef.current);
@@ -159,7 +166,6 @@ export default function InstagramLive() {
     newSocket.on('new_join_request', (request: JoinRequest) => {
       setJoinRequests(prev => {
         const newRequests = [...prev, request];
-        // Limit to max_join_requests
         if (newRequests.length > settings.max_join_requests) {
           return newRequests.slice(-settings.max_join_requests);
         }
@@ -207,19 +213,26 @@ export default function InstagramLive() {
     }
   };
 
+  // Fixed message loop - use requestAnimationFrame for smooth performance
   useEffect(() => {
     if (messages.length === 0 || !settings.loop_enabled || !isLive) return;
 
     if (messageIntervalRef.current) clearInterval(messageIntervalRef.current);
 
+    // Use setInterval with proper cleanup for better performance
     messageIntervalRef.current = setInterval(() => {
-      const nextMessage = messages[messageIndexRef.current % messages.length];
-      setDisplayedMessages(prev => {
-        const newMessages = [...prev, nextMessage];
-        setTimeout(() => chatScrollRef.current?.scrollToEnd({ animated: true }), 100);
-        return newMessages;
-      });
-      messageIndexRef.current += 1;
+      if (messages.length > 0) {
+        const nextMessage = messages[messageIndexRef.current % messages.length];
+        setDisplayedMessages(prev => {
+          const newMessages = [...prev, nextMessage];
+          // Use requestAnimationFrame for smooth scrolling
+          requestAnimationFrame(() => {
+            chatScrollRef.current?.scrollToEnd({ animated: true });
+          });
+          return newMessages;
+        });
+        messageIndexRef.current += 1;
+      }
     }, settings.message_speed * 1000);
 
     return () => {
@@ -233,18 +246,22 @@ export default function InstagramLive() {
     const animation = new Animated.Value(0);
     const translateX = (Math.random() - 0.5) * 50;
     
-    setFloatingEmojis(prev => [...prev, { id, emoji, animation, translateX }]);
+    setFloatingEmojis(prev => {
+      // Limit max emojis on screen for performance
+      const limited = prev.length > 15 ? prev.slice(-15) : prev;
+      return [...limited, { id, emoji, animation, translateX }];
+    });
     
     Animated.timing(animation, {
       toValue: 1,
-      duration: 1200, // Faster animation
+      duration: 1000, // Faster animation
       useNativeDriver: true,
     }).start(() => {
       setFloatingEmojis(prev => prev.filter(e => e.id !== id));
     });
   };
 
-  const pickImage = async (type: 'message' | 'streamer') => {
+  const pickImage = async (type: 'message' | 'streamer' | 'request') => {
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ImagePicker.MediaTypeOptions.Images,
       allowsEditing: true,
@@ -257,8 +274,10 @@ export default function InstagramLive() {
       const base64Image = `data:image/jpeg;base64,${result.assets[0].base64}`;
       if (type === 'message') {
         setNewProfilePic(base64Image);
-      } else {
+      } else if (type === 'streamer') {
         setStreamerPic(base64Image);
+      } else {
+        setRequestProfilePic(base64Image);
       }
     }
   };
@@ -266,6 +285,39 @@ export default function InstagramLive() {
   const handleDoubleTap = (event: any) => {
     if (event.nativeEvent.state === State.ACTIVE) {
       setFacing(current => (current === 'back' ? 'front' : 'back'));
+    }
+  };
+
+  const handleCreateJoinRequest = async () => {
+    if (!requestUsername) {
+      Alert.alert('Error', 'Please enter a username');
+      return;
+    }
+    
+    if (joinRequests.length >= settings.max_join_requests) {
+      Alert.alert('Request Limit Reached', `Maximum ${settings.max_join_requests} join requests allowed`);
+      return;
+    }
+    
+    try {
+      const response = await fetch(`${EXPO_PUBLIC_BACKEND_URL}/api/join-requests`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: requestUsername,
+          profile_pic: requestProfilePic,
+        }),
+      });
+      
+      if (response.ok) {
+        setRequestUsername('');
+        setRequestProfilePic(undefined);
+        setShowJoinRequestModal(false);
+        Alert.alert('Success', 'Join request sent!');
+      }
+    } catch (error) {
+      console.error('Error creating join request:', error);
+      Alert.alert('Error', 'Failed to send join request');
     }
   };
 
@@ -360,7 +412,6 @@ export default function InstagramLive() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ max_join_requests: maxRequests }),
       });
-      // Trim current requests if needed
       if (joinRequests.length > maxRequests) {
         setJoinRequests(prev => prev.slice(0, maxRequests));
       }
@@ -468,6 +519,7 @@ export default function InstagramLive() {
             setShowPreLiveSetup(true);
             setDisplayedMessages([]);
             messageIndexRef.current = 0;
+            setFloatingEmojis([]);
           },
         },
       ]
@@ -637,20 +689,18 @@ export default function InstagramLive() {
             <Text style={styles.streamerName}>{streamerInfo.name}</Text>
           </View>
 
-          {/* Top Bar (Right Side) - MINIMAL BACKGROUND */}
+          {/* Top Bar (Right Side) */}
           <View style={styles.topBar}>
             <View style={styles.liveIndicator}>
               <View style={styles.liveDot} />
               <Text style={styles.liveText}>LIVE</Text>
             </View>
             
-            {/* Viewer Badge - ONLY ONE WITH BACKGROUND */}
             <View style={styles.viewerBadge}>
               <Ionicons name="eye" size={14} color="#fff" />
               <Text style={styles.viewerCount}>{settings.viewer_count >= 1000 ? `${(settings.viewer_count / 1000).toFixed(1)}K` : settings.viewer_count}</Text>
             </View>
             
-            {/* 3-Dot Menu - NO BACKGROUND */}
             <TouchableOpacity 
               style={styles.menuButton}
               onPress={() => setShowMenu(!showMenu)}
@@ -658,7 +708,6 @@ export default function InstagramLive() {
               <Ionicons name="ellipsis-vertical" size={20} color="#fff" />
             </TouchableOpacity>
             
-            {/* Close Button - NO BACKGROUND */}
             <TouchableOpacity style={styles.closeButton} onPress={handleEndLive}>
               <Ionicons name="close" size={24} color="#fff" />
             </TouchableOpacity>
@@ -710,7 +759,7 @@ export default function InstagramLive() {
             </TouchableOpacity>
           )}
           
-          {/* Scrollable Chat with Profile Pics - TRANSPARENT BACKGROUNDS */}
+          {/* Scrollable Chat - NO BACKGROUND */}
           <View style={styles.chatContainer}>
             <FlatList
               ref={chatScrollRef}
@@ -736,14 +785,22 @@ export default function InstagramLive() {
             />
           </View>
           
-          {/* Heart Button Only (Bottom Right) - NO BACKGROUND */}
+          {/* Bottom Controls - Heart + Join Request Button */}
           <View style={styles.bottomControls}>
             <TouchableOpacity style={styles.heartButton} onPress={createFloatingEmoji}>
               <Ionicons name="heart" size={32} color="#ff3b5c" />
             </TouchableOpacity>
+            
+            <TouchableOpacity 
+              style={styles.joinRequestButton}
+              onPress={() => setShowJoinRequestModal(true)}
+            >
+              <Ionicons name="person-add" size={24} color="#fff" />
+              <Text style={styles.joinRequestButtonText}>Join</Text>
+            </TouchableOpacity>
           </View>
           
-          {/* Very Fast Auto-Floating Emojis */}
+          {/* Super Fast Auto-Floating Emojis */}
           {floatingEmojis.map(item => (
             <Animated.Text
               key={item.id}
@@ -777,6 +834,65 @@ export default function InstagramLive() {
           ))}
         </View>
         
+        {/* Join Request Modal */}
+        <Modal
+          visible={showJoinRequestModal}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setShowJoinRequestModal(false)}
+        >
+          <View style={styles.modalOverlay}>
+            <View style={styles.modalContent}>
+              <Text style={styles.modalTitle}>Request to Join Live</Text>
+              
+              <TouchableOpacity 
+                style={styles.pickerButton}
+                onPress={() => pickImage('request')}
+              >
+                {requestProfilePic ? (
+                  <Image source={{ uri: requestProfilePic }} style={styles.pickerImage} />
+                ) : (
+                  <View style={styles.pickerPlaceholder}>
+                    <Ionicons name="camera" size={24} color="#666" />
+                    <Text style={styles.pickerText}>Add Photo</Text>
+                  </View>
+                )}
+              </TouchableOpacity>
+
+              <TextInput
+                style={styles.modalInput}
+                value={requestUsername}
+                onChangeText={setRequestUsername}
+                placeholder="Enter your username"
+                placeholderTextColor="#666"
+              />
+
+              <Text style={styles.modalHint}>
+                {joinRequests.length}/{settings.max_join_requests} requests • {settings.max_join_requests - joinRequests.length} slots available
+              </Text>
+
+              <View style={styles.modalButtons}>
+                <TouchableOpacity
+                  style={[styles.modalButton, styles.modalCancelButton]}
+                  onPress={() => {
+                    setShowJoinRequestModal(false);
+                    setRequestUsername('');
+                    setRequestProfilePic(undefined);
+                  }}
+                >
+                  <Text style={styles.buttonText}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.modalButton, styles.modalSendButton]}
+                  onPress={handleCreateJoinRequest}
+                >
+                  <Text style={styles.buttonText}>Send Request</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </Modal>
+
         {/* Admin Bottom Sheet */}
         <BottomSheet
           ref={bottomSheetRef}
@@ -788,7 +904,6 @@ export default function InstagramLive() {
           onClose={() => setShowMenu(false)}
         >
           <BottomSheetScrollView style={styles.adminPanel}>
-            {/* Tab Navigation */}
             <View style={styles.tabContainer}>
               <TouchableOpacity
                 style={[styles.tab, currentAdminTab === 'controls' && styles.tabActive]}
@@ -818,7 +933,6 @@ export default function InstagramLive() {
               </TouchableOpacity>
             </View>
 
-            {/* Controls Tab */}
             {currentAdminTab === 'controls' && (
               <>
                 <View style={styles.adminSection}>
@@ -892,7 +1006,6 @@ export default function InstagramLive() {
               </>
             )}
 
-            {/* Messages Tab */}
             {currentAdminTab === 'messages' && (
               <>
                 <View style={styles.adminSection}>
@@ -900,7 +1013,6 @@ export default function InstagramLive() {
                     {editingMessage ? 'Edit Message' : 'Add New Message'}
                   </Text>
                   
-                  {/* Profile Pic Picker */}
                   <TouchableOpacity 
                     style={styles.pickerButton}
                     onPress={() => pickImage('message')}
@@ -998,7 +1110,6 @@ export default function InstagramLive() {
               </>
             )}
 
-            {/* Join Requests Tab */}
             {currentAdminTab === 'requests' && (
               <View style={styles.adminSection}>
                 <Text style={styles.sectionTitle}>Join Requests ({joinRequests.length}/{settings.max_join_requests})</Text>
@@ -1028,13 +1139,13 @@ export default function InstagramLive() {
                       </View>
                       <View style={styles.joinRequestActions}>
                         <TouchableOpacity
-                          style={[styles.joinRequestButton, styles.approveButton]}
+                          style={[styles.joinRequestButtonAction, styles.approveButton]}
                           onPress={() => handleApproveJoinRequest(request.id)}
                         >
                           <Text style={styles.buttonText}>Approve</Text>
                         </TouchableOpacity>
                         <TouchableOpacity
-                          style={[styles.joinRequestButton, styles.denyButton]}
+                          style={[styles.joinRequestButtonAction, styles.denyButton]}
                           onPress={() => handleDenyJoinRequest(request.id)}
                         >
                           <Text style={styles.buttonText}>Deny</Text>
@@ -1046,7 +1157,6 @@ export default function InstagramLive() {
               </View>
             )}
 
-            {/* Streamer Tab */}
             {currentAdminTab === 'streamer' && (
               <View style={styles.adminSection}>
                 <Text style={styles.sectionTitle}>Streamer Settings</Text>
@@ -1368,7 +1478,7 @@ const styles = StyleSheet.create({
   },
   chatContainer: {
     position: 'absolute',
-    bottom: 80,
+    bottom: 100,
     left: 16,
     right: 16,
     height: 220,
@@ -1380,7 +1490,6 @@ const styles = StyleSheet.create({
   chatMessage: {
     flexDirection: 'row',
     alignItems: 'flex-start',
-    backgroundColor: 'rgba(0, 0, 0, 0.3)',
     paddingHorizontal: 10,
     paddingVertical: 8,
     borderRadius: 18,
@@ -1424,15 +1533,81 @@ const styles = StyleSheet.create({
     position: 'absolute',
     bottom: 20,
     right: 16,
+    gap: 12,
   },
   heartButton: {
     padding: 12,
   },
+  joinRequestButton: {
+    backgroundColor: 'rgba(59, 130, 246, 0.9)',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 20,
+    alignItems: 'center',
+    gap: 4,
+  },
+  joinRequestButtonText: {
+    color: '#fff',
+    fontSize: 12,
+    fontWeight: '600',
+  },
   floatingEmoji: {
     position: 'absolute',
-    bottom: 80,
+    bottom: 100,
     right: 30,
-    fontSize: 24,
+    fontSize: 20,
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.7)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    paddingHorizontal: 20,
+  },
+  modalContent: {
+    backgroundColor: '#1a1a1a',
+    borderRadius: 20,
+    padding: 24,
+    width: '100%',
+    maxWidth: 400,
+  },
+  modalTitle: {
+    fontSize: 22,
+    fontWeight: '700',
+    color: '#fff',
+    marginBottom: 20,
+    textAlign: 'center',
+  },
+  modalInput: {
+    backgroundColor: '#2a2a2a',
+    color: '#fff',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    borderRadius: 8,
+    fontSize: 15,
+    marginBottom: 12,
+  },
+  modalHint: {
+    fontSize: 13,
+    color: '#666',
+    marginBottom: 20,
+    textAlign: 'center',
+  },
+  modalButtons: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  modalButton: {
+    flex: 1,
+    paddingVertical: 14,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  modalCancelButton: {
+    backgroundColor: '#6b7280',
+  },
+  modalSendButton: {
+    backgroundColor: '#3b82f6',
   },
   bottomSheetBackground: {
     backgroundColor: '#1a1a1a',
@@ -1707,7 +1882,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: 12,
   },
-  joinRequestButton: {
+  joinRequestButtonAction: {
     flex: 1,
     paddingVertical: 10,
     borderRadius: 8,
