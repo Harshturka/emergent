@@ -63,12 +63,14 @@ class AppSettings(BaseModel):
     viewer_count: int = 0
     message_speed: float = 3.0  # seconds between messages
     loop_enabled: bool = True
+    max_join_requests: int = 10  # Maximum join requests to accept
     timestamp: datetime = Field(default_factory=datetime.utcnow)
 
 class AppSettingsUpdate(BaseModel):
     viewer_count: Optional[int] = None
     message_speed: Optional[float] = None
     loop_enabled: Optional[bool] = None
+    max_join_requests: Optional[int] = None
 
 
 class JoinRequest(BaseModel):
